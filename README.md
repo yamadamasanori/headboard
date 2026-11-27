@@ -38,7 +38,9 @@
 | `tools/build.sh` | ESP-IDF 環境でビルド・署名して `web/` を更新（docker は使わない。署名用の秘密鍵が必要） |
 | `tools/package_web.py` | ビルド結果を `web/firmware/`（XIAO 用は `web/xiao/firmware/`）にまとめ、ライセンス表示を `web/` にコピーする |
 | `tools/gen_font.py` | OLED 用のフォントを BDF から C の配列にする |
-| `.github/workflows/pages.yml` | GitHub に置いた場合に、`web/` を GitHub Pages に公開する設定（ビルドはせず、ファームウェアの署名を確かめてから公開） |
+| `.github/workflows/pages.yml` | GitHub に置いた場合に、`web/` を GitHub Pages に公開する設定（ビルドはせず、ファームウェアの署名を確かめてから公開）。公開したあと、新しい版のタグとリリースを作る |
+| `CHANGES.md` | 版ごとの短い要約。ビルドのときに `manifest.json` の `release_summary` に入り、Home Assistant の更新の画面に表示される |
+| `tools/release.sh` | `web/manifest.json` の新しい版にタグ `v<版>` と GitHub のリリースを作る（`pages.yml` から呼ぶ。`--dry-run` で本文を確かめられる） |
 | `platformio.ini` | PlatformIO でビルドする場合の設定 |
 | `LICENSE` | このプロジェクトのライセンス（MIT） |
 | `THIRD_PARTY_NOTICES.md` | 同梱・組み込みしている第三者のソフトウェアのライセンス |
@@ -303,7 +305,7 @@ Home Assistant に MQTT 統合が設定されていれば、「設定 → デバ
 | `headboard/<id>/reading/state`、`.../backlight/state` | ESP32 → HA | `{"state":"ON","brightness":128,"color_mode":"brightness"}`（retain） |
 | `homeassistant/<sensor など>/<id>/<key>/config` | ESP32 → HA | 診断・累計・操作・更新のエンティティの自動探索の設定（retain）。使わなくなったもの（Tailscale をオフにしたときなど）は空のメッセージで消す |
 | `headboard/<id>/diag` | ESP32 → HA | 診断と累計をまとめた JSON（60 秒ごと、retain）。各エンティティは `value_template` でここから値を取り出す |
-| `headboard/<id>/update` | ESP32 → HA | `{"installed_version":"2.1.1","latest_version":"2.1.2","release_url":"https://github.com/yamadamasanori/headboard/releases/tag/v2.1.2","in_progress":false,"update_percentage":null}`（retain）。`release_url` は HA の「リリースのお知らせを読む」のリンク |
+| `headboard/<id>/update` | ESP32 → HA | `{"installed_version":"2.1.1","latest_version":"2.1.2","release_url":"https://github.com/yamadamasanori/headboard/releases/tag/v2.1.2","release_summary":"- ...","in_progress":false,"update_percentage":null}`（retain）。`release_url` は HA の「リリースのお知らせを読む」のリンク、`release_summary` は更新の画面に出す最新の版の要約（配布元の `manifest.json` から。なければ `null`） |
 | `headboard/<id>/restart/set`、`.../identify/set`、`.../check_update/set`、`.../reset_usage/set` | HA → ESP32 | ボタン（内容は何でもよい）。retain 付きのものは無視する |
 | `headboard/<id>/sled_brightness/set` | HA → ESP32 | `1`〜`255` |
 | `headboard/<id>/sled_always_on/set`、`.../log_verbose/set` | HA → ESP32 | `ON` / `OFF`（本体に保存し、すぐに反映） |
@@ -349,6 +351,19 @@ idf.py -B build-xiao -DHB_BOARD=xiao build && python tools/package_web.py build-
 
 PlatformIO（`platformio.ini`）の設定は残していますが、動作確認をしていない補助的な経路です。
 
+### リリース（Home Assistant の更新の画面）
+
+Home Assistant の更新の画面には、新しい版の要約と「リリースのお知らせを読む」のリンクが出ます。
+
+**要約**: 版を上げたら、ビルドの前に `CHANGES.md` の先頭に `## <版>` の節を足し、利用者に関係する変更を 2〜3 行で書きます（Markdown、255 文字まで）。`tools/package_web.py` がそれを `web/manifest.json` の `release_summary` に入れ、本体は更新を確認するときに読んで Home Assistant に送ります。節がないか長すぎるとビルドが止まります。表示されるのは 2.10.0 以降の本体からです。
+
+**リリースのお知らせ**: 「リリースのお知らせを読む」は、最新の版の GitHub のリリース（`releases/tag/v<版>`。Kconfig の `HEADBOARD_RELEASE_URL`）を開きます。リリースは手で作らず、`main` に push すると GitHub Actions（`pages.yml` の `release`）が `web/` を公開したあとに作ります。
+
+- `web/manifest.json` の版にタグが無ければ、その版になったコミット（版を上げたコミット）にタグ `v<版>` を付け、リリースを作る
+- 題名は版を上げたコミットの 1 行目、本文は前の版を上げたコミットの次から、その版を上げたコミットまでのコミットメッセージ（`Co-Authored-By:` の行は除く）。コミットメッセージがそのままリリースのお知らせになるので、変更点は本文に箇条書きで書く
+- 途中の版のタグが抜けていても、ある中で一番新しいタグより新しい版はまとめて作る
+- 本文は手元で `bash tools/release.sh --dry-run` で確かめられる。作ったあとで直したいときは GitHub のリリースの画面で編集する
+
 ### ファームウェアの署名
 
 ファームウェアは RSA-3072 の鍵で署名しています（ESP-IDF の「Secure Boot なしの署名付きアプリ」。eFuse は書き込まないので元に戻せます）。本体は無線での更新（本体の設定ページ・Home Assistant）のときに、今動いている版と同じ鍵で署名されているかを確かめ、違えば書き込みません。設定用コードが漏れても、配布元（GitHub）が乗っ取られても、偽のファームウェアは入りません。
@@ -377,6 +392,7 @@ espsecure.py extract_public_key --version 2 --keyfile secrets/headboard-signing-
 - 2.8.0（調光カーブを対数にし、最小・最大のデューティ比を設定できるようにする）は、N16R8 用・XIAO 用の両方のビルドが通ることと署名を確認しました。実機ではまだ確かめていません
 - 2.9.0（MicroLink を本家の 1cb8d1c に更新し、中継の地域が違う相手に送る変更を当て直す。tailnet の ACL を本体でも守る）は、XIAO の実機で、tailnet の ACL を本体でも守るようになっても設定ページと MQTT が使えること、更新したあと元のファームウェアに戻らないことを確認しました。このときブローカー（Google Cloud 上のサーバー）とは中継なしで直接つながっていたため、地域が違う中継を通して送る動作は 2.9.0 ではまだ確かめていません
 - 2.9.1（XIAO の既定の GPIO を JLCPCB の専用基板に合わせる）は、専用基板の配線（KiCad データ）と既定値が合っていることと、N16R8 用・XIAO 用の両方のビルドが通ること、署名を確認しました。同じ GPIO を設定ページで設定した専用基板の実機で、読書灯・バックライトの点灯を確認しています
+- 2.10.0（Home Assistant の更新の画面に新しい版の要約を出す）は、N16R8 用・XIAO 用の両方のビルドが通ること、署名、`manifest.json` に要約が入ることを確認しました。実機と Home Assistant での表示はまだ確かめていません（2.10.0 より新しい版を配布したときに、2.10.0 の本体で表示されます）
 - ESP-IDF v5.3.1 で、ESP32-S3 向けのビルドが通ることを確認しました
 - ESP32-S3 のエミュレータ（QEMU、Wi-Fi の代わりに仮想の有線 LAN）上で起動し、本体の設定ページを Chromium で開いて、次を確認しました
   - 設定用コードでのログイン（誤ったコードの拒否）、設定の読み込みと保存、再起動後の自動再接続

@@ -43,6 +43,15 @@ target = json.loads((build / "project_description.json").read_text())["target"] 
 chip_family = {"esp32s3": "ESP32-S3"}[target]
 version = re.search(r'#define FW_VERSION "([^"]+)"', (root / "main" / "app_config.h").read_text()).group(1)
 
+# Home Assistant の更新の画面に出す要約（release_summary）。CHANGES.md の「## <版>」の節から取る
+m = re.search(rf"^## {re.escape(version)}[ \t]*\n(.*?)(?=^## |\Z)", (root / "CHANGES.md").read_text(encoding="utf-8"),
+              re.M | re.S)
+summary = m.group(1).strip() if m else ""
+if not summary:
+    sys.exit(f"CHANGES.md に「## {version}」の要約がありません")
+if len(summary) > 255:  # Home Assistant の上限（文字数）
+    sys.exit(f"CHANGES.md の {version} の要約が長すぎます（{len(summary)} 文字。255 文字まで）")
+
 flasher = json.loads((build / "flasher_args.json").read_text())
 offset = lambda name: int(flasher[name]["offset"], 16)
 # nvs（0x9000〜）より前に収まっていることを確かめてから、ブートローダーとパーティション表をまとめる
@@ -63,6 +72,7 @@ if out_dir == web:
 manifest = {
     "name": f"ヘッドボードLED（{board}）",
     "version": version,
+    "release_summary": summary,
     "new_install_prompt_erase": True,
     "builds": [{"chipFamily": chip_family, "parts": [
         {"path": "firmware/" + out_boot.name, "offset": offset("bootloader")},

@@ -1,6 +1,7 @@
 {
   "name": "ヘッドボードLED（ESP32-S3 N16R8）",
-  "version": "2.9.1",
+  "version": "2.10.0",
+  "release_summary": "- Home Assistant の更新の画面に、新しい版の変更の要約を表示するようにしました",
   "new_install_prompt_erase": true,
   "builds": [
     {

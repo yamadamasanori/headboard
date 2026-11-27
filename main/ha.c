@@ -46,6 +46,7 @@ static volatile bool s_connected;
 static temperature_sensor_handle_t s_tsens;
 
 static char s_latest[32];          // 配布元の最新の版（分からなければ空）
+static char s_summary[800];        // 最新の版の要約（manifest.json の release_summary。255 文字まで。なければ空）
 static volatile bool s_installing;
 static volatile int s_progress = -1;
 
@@ -283,6 +284,12 @@ static void publish_update_state(void)
         snprintf(url, sizeof(url), "%s%s", RELEASE_URL, s_latest[0] ? s_latest : FW_VERSION);
         cJSON_AddStringToObject(o, "release_url", url);
     }
+    // HA の更新の画面に出す最新の版の要約（Markdown）
+    if (s_latest[0] && s_summary[0]) {
+        cJSON_AddStringToObject(o, "release_summary", s_summary);
+    } else {
+        cJSON_AddNullToObject(o, "release_summary");
+    }
     cJSON_AddBoolToObject(o, "in_progress", s_installing);
     if (s_installing && s_progress >= 0) {
         cJSON_AddNumberToObject(o, "update_percentage", s_progress);
@@ -358,6 +365,15 @@ static void check_latest(void)
             ESP_LOGI(TAG, "latest firmware: %s (running %s)", v->valuestring, FW_VERSION);
         }
         strlcpy(s_latest, v->valuestring, sizeof(s_latest));
+        const cJSON *sum = cJSON_GetObjectItemCaseSensitive(m, "release_summary");
+        if (cJSON_IsString(sum) && strlen(sum->valuestring) < sizeof(s_summary)) {
+            strlcpy(s_summary, sum->valuestring, sizeof(s_summary));
+        } else {
+            if (cJSON_IsString(sum)) {
+                ESP_LOGW(TAG, "update check: release_summary too long (%u bytes)", (unsigned)strlen(sum->valuestring));
+            }
+            s_summary[0] = 0;
+        }
     } else if (body) {
         ESP_LOGW(TAG, "update check: manifest.json has no version");
     }
