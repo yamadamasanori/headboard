@@ -1,6 +1,7 @@
 {
   "name": "headboard-led (ESP-IDF v5.3.1)",
   "image": "espressif/idf:v5.3.1",
+  "features": { "ghcr.io/devcontainers/features/github-cli:1": {} },
   "mounts": [
     // build/ は macOS の bind mount だと遅いので named volume に置く
     "source=headboard-build,target=${containerWorkspaceFolder}/build,type=volume"
