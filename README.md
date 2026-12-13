@@ -269,7 +269,7 @@ Tailscale の途中経過のログは、通常は警告以上だけにしてい�
 - tailnet から本体の tailnet の IP に繋いできた接続だけを受け付けます。接続元のアドレスだけでは判断しないので、LAN から接続元を偽っても開けません。2.4.1 からの動作です
 - Tailscale に繋がらなくなると、本体の設定ページは開けません（ライト・MQTT・Home Assistant からの更新はそのまま動きます）。戻すには、BOOT ボタンを 3 秒押して Wi-Fi の設定を消し、Bluetooth で設定し直します。これで LAN からも開けるようになります
 - Home Assistant のデバイスのページの「デバイスを設定」のリンクは、いつも `http://headboard-xxxxxx.local/`（LAN）を指すので、オンのときは「Tailscale からだけ開けます」と表示されます。Tailscale の `http://<tailnet 上のホスト名>/` から開いてください
-- Home Assistant からの更新（GitHub Pages から本体が取りに行く）と、MQTT の接続には関係しません。MQTT も Tailscale 経由にしたいときは、ブローカーに tailnet の名前かアドレスを指定します
+- Home Assistant からの更新（GitHub Pages から本体が取りに行く）と、MQTT の接続には関係しません。MQTT も Tailscale 経由にしたいときは、ブローカーに tailnet の端末名か Tailscale Services のサービス名（例: `homeassistant`）、またはアドレスを指定します。サービス名は、制御サーバーが配る DNS の追加の記録（ExtraRecords）から引き、サービスの VIP へはサービスを出している端末を通して送ります（2.11.0 から）
 
 ### 6. Home Assistant で確認する
 
@@ -395,6 +395,7 @@ espsecure.py extract_public_key --version 2 --keyfile secrets/headboard-signing-
 - 2.9.1（XIAO の既定の GPIO を JLCPCB の専用基板に合わせる）は、専用基板の配線（KiCad データ）と既定値が合っていることと、N16R8 用・XIAO 用の両方のビルドが通ること、署名を確認しました。同じ GPIO を設定ページで設定した専用基板の実機で、読書灯・バックライトの点灯を確認しています
 - 2.10.0（Home Assistant の更新の画面に新しい版の要約を出す）は、N16R8 用・XIAO 用の両方のビルドが通ること、署名、`manifest.json` に要約が入ることを確認しました。実機と Home Assistant での表示はまだ確かめていません（2.10.0 より新しい版を配布したときに、2.10.0 の本体で表示されます）
 - 2.10.1（Tailscale Services に対応するための調査用に、制御サーバーから届く DNSConfig.ExtraRecords と peer の AllowedIPs をログ `ml_svc` に出す。issue #2 の段階 0）は、N16R8 用・XIAO 用の両方のビルドが通ることと署名を確認しました。実機ではまだ確かめていません
+- 2.11.0（MQTT ブローカーに Tailscale Services のサービス名を指定できるようにする。issue #2）は、N16R8 用・XIAO 用の両方のビルドが通ることと署名、名前の照合と VIP の見分け方を 2.10.1 の実機のログの値で確かめました。実機での接続はまだ確かめていません
 - ESP-IDF v5.3.1 で、ESP32-S3 向けのビルドが通ることを確認しました
 - ESP32-S3 のエミュレータ（QEMU、Wi-Fi の代わりに仮想の有線 LAN）上で起動し、本体の設定ページを Chromium で開いて、次を確認しました
   - 設定用コードでのログイン（誤ったコードの拒否）、設定の読み込みと保存、再起動後の自動再接続

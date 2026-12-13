@@ -32,6 +32,18 @@ menu "MicroLink V2 Configuration"
             communicate with). For large tailnets, set this to the actual
             peer count needed, not the total tailnet size.
 
+    config ML_MAX_PEER_VIPS
+        int "Maximum Tailscale Services VIPs per peer"
+        default 4
+        range 0 8
+        help
+            Tailscale Services publish each service on a VIP that the control
+            plane hands out as an extra AllowedIPs entry (a /32 inside
+            100.64.0.0/10) of the node hosting the service. Up to this many
+            such VIPs per peer are added to its WireGuard allowed IPs, so the
+            service can be reached. Subnet routes are never added. Each slot
+            costs about 44 bytes per WireGuard peer. 0 disables it.
+
     config ML_DERP_VERIFY_CERT
         bool "Verify DERP relay TLS certificates"
         depends on MBEDTLS_CERTIFICATE_BUNDLE

@@ -544,6 +544,56 @@ static void wg_peer_sync_ip6(microlink_t *ml, ml_peer_t *p) {
 #endif
 }
 
+/* Bring the WireGuard allowed IPs of a peer in line with its Tailscale
+ * Services VIPs (p->vips, from the netmap): drop the installed ones that are
+ * gone, add the new ones. Packets to a VIP then go to this peer, and replies
+ * from the VIP pass the inner-source check. */
+static void wg_peer_sync_vips(microlink_t *ml, ml_peer_t *p) {
+    if (p->wg_peer_index < 0 || !ml->wg_netif) return;
+    struct netif *netif = (struct netif *)ml->wg_netif;
+    ip_addr_t ip, mask;
+    IP_ADDR4(&mask, 255, 255, 255, 255);
+    char ip_str[16];
+
+    int kept = 0;
+    for (int i = 0; i < p->vips_installed_count; i++) {
+        uint32_t v = p->vips_installed[i];
+        bool wanted = false;
+        for (int j = 0; j < p->vip_count; j++) wanted |= (p->vips[j] == v);
+        if (wanted) {
+            p->vips_installed[kept++] = v;
+            continue;
+        }
+        IP_ADDR4(&ip, (v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+        wireguardif_remove_allowed_ip(netif, (u8_t)p->wg_peer_index, &ip, &mask);
+        microlink_ip_to_str(v, ip_str);
+        ESP_LOGI(TAG, "Service VIP %s removed from peer %s", ip_str, p->hostname);
+    }
+    p->vips_installed_count = (uint8_t)kept;
+
+    for (int j = 0; j < p->vip_count; j++) {
+        uint32_t v = p->vips[j];
+        bool installed = false;
+        for (int i = 0; i < p->vips_installed_count; i++) installed |= (p->vips_installed[i] == v);
+        if (installed || p->vips_installed_count >= ML_MAX_PEER_VIPS) continue;
+        IP_ADDR4(&ip, (v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+        microlink_ip_to_str(v, ip_str);
+        if (wireguardif_add_allowed_ip(netif, (u8_t)p->wg_peer_index, &ip, &mask) == ERR_OK) {
+            p->vips_installed[p->vips_installed_count++] = v;
+            ESP_LOGI(TAG, "Service VIP %s added to peer %s", ip_str, p->hostname);
+        } else {
+            ESP_LOGW(TAG, "Could not add service VIP %s to peer %s", ip_str, p->hostname);
+        }
+    }
+}
+
+/* Take the VIPs of a full node record (patches leave them alone) */
+static void peer_set_vips(ml_peer_t *p, const ml_peer_update_t *update) {
+    if (!update->vips_valid) return;
+    p->vip_count = update->vip_count > ML_MAX_PEER_VIPS ? ML_MAX_PEER_VIPS : update->vip_count;
+    memcpy(p->vips, update->vips, sizeof(p->vips[0]) * p->vip_count);
+}
+
 /* Tailnet packet filter hooks (run on the RX task / tcpip_thread). */
 static bool wg_filter_rx_cb(void *ctx, const uint8_t *pkt, size_t len) {
     /* Keep the filter's local addresses (tailnet IP + advertised routes)
@@ -878,6 +928,8 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
                 e->ip6_installed = false;
             }
             wg_peer_sync_ip6(ml, e);
+            peer_set_vips(e, update);
+            wg_peer_sync_vips(ml, e);
             if (merge_endpoints(e, update)) persist = true;
             if (persist) ml_peer_nvs_save(e);   /* only write flash when something changed */
             ESP_LOGD(TAG, "Refreshed peer %s (idx=%d)", e->hostname, idx);
@@ -984,6 +1036,9 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
     p->has_ip6 = update->has_ip6;
     if (update->has_ip6) memcpy(p->vpn_ip6, update->vpn_ip6, 16);
     p->ip6_installed = false;
+    p->vip_count = 0;
+    p->vips_installed_count = 0;     /* a new WireGuard peer has none yet */
+    peer_set_vips(p, update);
     memcpy(p->public_key, update->public_key, 32);
     memcpy(p->disco_key, update->disco_key, 32);
     strncpy(p->hostname, update->hostname, sizeof(p->hostname) - 1);
@@ -1082,6 +1137,7 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
         if (wg_err == ERR_OK && wg_peer_idx != WIREGUARDIF_INVALID_INDEX) {
             p->wg_peer_index = wg_peer_idx;
             wg_peer_sync_ip6(ml, p);
+            wg_peer_sync_vips(ml, p);
 
             /* Verify the WG internal peer key matches what we passed */
             struct wireguard_device *dev = (struct wireguard_device *)netif->state;
@@ -1217,6 +1273,9 @@ static void patch_peer(microlink_t *ml, const ml_peer_update_t *update) {
         re->derp_region = update->derp_region > 0 ? update->derp_region : p->derp_region;
         re->online = update->online_valid ? update->online : p->online;
         re->online_valid = true;
+        re->vips_valid = true;           /* keep the service VIPs across the re-install */
+        re->vip_count = p->vip_count;
+        memcpy(re->vips, p->vips, sizeof(re->vips[0]) * p->vip_count);
         const ml_peer_update_t *src_eps = update->endpoint_count > 0 ? update : NULL;
         re->endpoint_count = src_eps ? src_eps->endpoint_count : p->endpoint_count;
         for (int i = 0; i < re->endpoint_count && i < ML_MAX_ENDPOINTS; i++) {

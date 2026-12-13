@@ -1459,6 +1459,76 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
 
 static void log_map_health(cJSON *root);
 
+/* "a.b.c.d/32" inside 100.64.0.0/10 (the tailnet range), as host-order IPv4;
+ * 0 for anything else (subnet routes, IPv6, other prefix lengths). */
+static uint32_t svc_vip_from_prefix(const char *s) {
+    unsigned a, b, c, d, len;
+    char tail;
+    if (!s || sscanf(s, "%u.%u.%u.%u/%u%c", &a, &b, &c, &d, &len, &tail) != 5) return 0;
+    if (a > 255 || b > 255 || c > 255 || d > 255 || len != 32) return 0;
+    uint32_t ip = (a << 24) | (b << 16) | (c << 8) | d;
+    return (ip & 0xFFC00000u) == 0x64400000u ? ip : 0;
+}
+
+/* Tailscale Services: the control plane hands each service VIP out as an
+ * extra AllowedIPs /32 of the node hosting it (also listed in PrimaryRoutes,
+ * like a subnet route). Only such /32s inside 100.64.0.0/10 are taken, never
+ * subnet routes (a peer advertising 10.0.0.0/8 must not capture the LAN). A
+ * full node record without AllowedIPs means none. */
+static void parse_peer_vips(const cJSON *peer, ml_peer_update_t *update) {
+    update->vips_valid = true;
+    update->vip_count = 0;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, cJSON_GetObjectItem(peer, "AllowedIPs")) {
+        uint32_t ip = cJSON_IsString(e) ? svc_vip_from_prefix(e->valuestring) : 0;
+        if (ip == 0 || ip == update->vpn_ip) continue;
+        if (update->vip_count >= ML_MAX_PEER_VIPS) {
+            ESP_LOGW(TAG, "  Peer %s: more than %d service VIPs, %s ignored",
+                     update->hostname, ML_MAX_PEER_VIPS, e->valuestring);
+            continue;
+        }
+        update->vips[update->vip_count++] = ip;
+    }
+}
+
+/* DNSConfig.ExtraRecords: the names of Tailscale Services
+ * ({"Name":"svc.tailnet.ts.net.","Value":"100.x.y.z"}, one more record with
+ * the IPv6 VIP). Every DNSConfig carries the full list, so the table is
+ * replaced whenever one arrives; messages without DNSConfig leave it. */
+static void parse_svc_records(microlink_t *ml, cJSON *root) {
+    cJSON *dns = cJSON_GetObjectItem(root, "DNSConfig");
+    if (!dns) return;
+    /* coord task only: static to keep them off its stack */
+    static char names[ML_MAX_SVC_RECORDS][64];
+    static uint32_t ips[ML_MAX_SVC_RECORDS];
+    int n = 0;
+    const cJSON *r;
+    cJSON_ArrayForEach(r, cJSON_GetObjectItem(dns, "ExtraRecords")) {
+        const cJSON *name = cJSON_GetObjectItem(r, "Name");
+        const cJSON *value = cJSON_GetObjectItem(r, "Value");
+        const cJSON *type = cJSON_GetObjectItem(r, "Type");
+        if (!cJSON_IsString(name) || !cJSON_IsString(value)) continue;
+        if (cJSON_IsString(type) && type->valuestring[0] && strcmp(type->valuestring, "A") != 0) continue;
+        unsigned a, b, c, d;
+        char tail;
+        if (sscanf(value->valuestring, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 ||
+            a > 255 || b > 255 || c > 255 || d > 255) continue;   /* IPv6 records */
+        size_t len = strlen(name->valuestring);
+        if (len > 0 && name->valuestring[len - 1] == '.') len--;
+        if (len == 0 || len >= sizeof(names[0])) continue;
+        if (n >= ML_MAX_SVC_RECORDS) {
+            ESP_LOGW(TAG, "More than %d service names in DNSConfig, %s ignored",
+                     ML_MAX_SVC_RECORDS, name->valuestring);
+            continue;
+        }
+        memcpy(names[n], name->valuestring, len);
+        names[n][len] = '\0';
+        ips[n] = (a << 24) | (b << 16) | (c << 8) | d;
+        n++;
+    }
+    ml_svc_records_set(ml, names, ips, n);
+}
+
 static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
     /* Try all field names used by Tailscale (copied from v1 lines 3176-3184):
      *   "Peers"        - Full peer list (initial Stream=false response)
@@ -1560,6 +1630,8 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
                 }
             }
         }
+
+        parse_peer_vips(peer, update);
 
         /* Online is the control plane's own liveness view. A full peer record
          * always settles it — absent means "not reported", which we take as
@@ -2341,6 +2413,7 @@ static int do_fetch_peers(microlink_t *ml, ml_noise_state_t *noise) {
     parse_self_node_from_map(ml, map_json);
 
     /* Parse peers */
+    parse_svc_records(ml, map_json);
     parse_peers_from_map_response(ml, map_json);
     ml_filter_update_from_map(map_json);
     ml_wg_mgr_wake(ml);
@@ -2482,115 +2555,7 @@ static bool lp_reserve(uint8_t **buf, size_t *cap, size_t need, size_t limit) {
     return true;
 }
 
-/* headboard issue #2, step 0 (temporary): log what the control plane sends
- * for Tailscale Services, to decide how to route to service VIPs and resolve
- * service names. Uses its own tag so it shows at the default log level
- * (headboard keeps ml_coord at WARN). Remove once Services are supported. */
-#define SVC_TAG "ml_svc"
-
-static void svc_log_json(const char *what, const char *name, const cJSON *item) {
-    if (!item) return;
-    char *s = cJSON_PrintUnformatted(item);
-    if (!s) return;
-    ESP_LOGI(SVC_TAG, "  %s %s: %.300s%s", name, what, s, strlen(s) > 300 ? " ..." : "");
-    cJSON_free(s);
-}
-
-/* true if the string entry e of AllowedIPs is one of the node's Addresses */
-static bool svc_in_addresses(const cJSON *addresses, const char *e) {
-    const cJSON *a;
-    cJSON_ArrayForEach(a, addresses) {
-        if (cJSON_IsString(a) && strcmp(a->valuestring, e) == 0) return true;
-    }
-    return false;
-}
-
-static void log_services_probe(cJSON *root) {
-    const char *kind = cJSON_GetObjectItem(root, "Peers") ? "Peers (full)"
-                     : cJSON_GetObjectItem(root, "PeersChanged") ? "PeersChanged" : NULL;
-
-    /* Top-level fields of a full netmap, to spot anything service related */
-    if (cJSON_GetObjectItem(root, "Peers")) {
-        char keys[320];
-        size_t n = 0;
-        keys[0] = '\0';
-        const cJSON *f;
-        cJSON_ArrayForEach(f, root) {
-            if (!f->string) continue;
-            int w = snprintf(keys + n, sizeof(keys) - n, "%s%s", n ? "," : "", f->string);
-            if (w < 0 || (size_t)w >= sizeof(keys) - n) break;
-            n += (size_t)w;
-        }
-        ESP_LOGI(SVC_TAG, "Full netmap fields: %s", keys);
-    }
-
-    /* DNSConfig: which message carries it, and its ExtraRecords */
-    cJSON *dns = cJSON_GetObjectItem(root, "DNSConfig");
-    if (dns) {
-        cJSON *extra = cJSON_GetObjectItem(dns, "ExtraRecords");
-        int count = cJSON_IsArray(extra) ? cJSON_GetArraySize(extra) : -1;
-        ESP_LOGI(SVC_TAG, "DNSConfig in %s message: %d ExtraRecords",
-                 kind ? kind : "a no-peer", count);
-        int i = 0;
-        const cJSON *r;
-        if (cJSON_IsArray(extra)) cJSON_ArrayForEach(r, extra) {
-            if (i++ >= 16) { ESP_LOGI(SVC_TAG, "  ... (%d more)", count - 16); break; }
-            const cJSON *nm = cJSON_GetObjectItem(r, "Name");
-            const cJSON *ty = cJSON_GetObjectItem(r, "Type");
-            const cJSON *va = cJSON_GetObjectItem(r, "Value");
-            ESP_LOGI(SVC_TAG, "  ExtraRecord %s %s %s",
-                     cJSON_IsString(nm) ? nm->valuestring : "?",
-                     cJSON_IsString(ty) ? ty->valuestring : "-",
-                     cJSON_IsString(va) ? va->valuestring : "?");
-        }
-    }
-
-    /* Peers: AllowedIPs beyond Addresses (VIPs, subnet routes), with
-     * PrimaryRoutes and CapMap for the peers that have them */
-    cJSON *peers = cJSON_GetObjectItem(root, "Peers");
-    if (!peers) peers = cJSON_GetObjectItem(root, "PeersChanged");
-    if (!cJSON_IsArray(peers)) return;
-    int plain = 0, no_field = 0;
-    const cJSON *p;
-    cJSON_ArrayForEach(p, peers) {
-        const cJSON *nm = cJSON_GetObjectItem(p, "Name");
-        const char *name = cJSON_IsString(nm) ? nm->valuestring : "?";
-        const cJSON *addrs = cJSON_GetObjectItem(p, "Addresses");
-        const cJSON *allowed = cJSON_GetObjectItem(p, "AllowedIPs");
-        bool extra = false;
-        const cJSON *e;
-        cJSON_ArrayForEach(e, allowed) {
-            if (cJSON_IsString(e) && !svc_in_addresses(addrs, e->valuestring)) { extra = true; break; }
-        }
-        if (!extra) {
-            /* VIPs may come some other way: show service-related capabilities */
-            const cJSON *c;
-            cJSON_ArrayForEach(c, cJSON_GetObjectItem(p, "CapMap")) {
-                if (c->string && strstr(c->string, "service")) {
-                    ESP_LOGI(SVC_TAG, "Peer %s: CapMap %s (no extra AllowedIPs)", name, c->string);
-                    svc_log_json(c->string, name, c);
-                }
-            }
-            if (cJSON_IsArray(allowed)) plain++; else no_field++;
-            continue;
-        }
-        ESP_LOGI(SVC_TAG, "Peer %s has AllowedIPs beyond its Addresses (%s)", name, kind);
-        svc_log_json("Addresses", name, addrs);
-        svc_log_json("AllowedIPs", name, allowed);
-        svc_log_json("PrimaryRoutes", name, cJSON_GetObjectItem(p, "PrimaryRoutes"));
-        const cJSON *cap = cJSON_GetObjectItem(p, "CapMap");
-        if (cap) {
-            /* keys only: values can be large */
-            const cJSON *c;
-            cJSON_ArrayForEach(c, cap) ESP_LOGI(SVC_TAG, "  %s CapMap key: %s", name, c->string ? c->string : "?");
-        }
-    }
-    ESP_LOGI(SVC_TAG, "%s: %d peers with AllowedIPs == Addresses, %d without AllowedIPs",
-             kind, plain, no_field);
-}
-
 static void log_map_health(cJSON *root) {
-    log_services_probe(root);
     cJSON *health = cJSON_GetObjectItem(root, "Health");
     if (health && cJSON_IsArray(health)) {
         cJSON *h;
@@ -2631,6 +2596,7 @@ static void lp_handle_message(microlink_t *ml, const char *json, size_t len) {
         }
     }
 
+    parse_svc_records(ml, update_json);
     parse_peers_from_map_response(ml, update_json);
     ml_filter_update_from_map(update_json);
     ml_wg_mgr_wake(ml);
@@ -2945,6 +2911,7 @@ static int do_read_initial_netmap(microlink_t *ml, ml_noise_state_t *noise) {
      * reliably parsed here). */
     log_map_health(map_json);
     parse_self_node_from_map(ml, map_json);
+    parse_svc_records(ml, map_json);
     parse_peers_from_map_response(ml, map_json);
     ml_filter_update_from_map(map_json);
     ml_wg_mgr_wake(ml);

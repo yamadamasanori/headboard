@@ -47,7 +47,13 @@
 #else
 #define WIREGUARD_MAX_PEERS 16
 #endif
+/* The peer's tailnet /32 and IPv6 /128, plus its Tailscale Services VIPs
+ * (MicroLink adds them with wireguardif_add_allowed_ip). */
+#ifdef CONFIG_ML_MAX_PEER_VIPS
+#define WIREGUARD_MAX_SRC_IPS (2 + CONFIG_ML_MAX_PEER_VIPS)
+#else
 #define WIREGUARD_MAX_SRC_IPS 2
+#endif
 
 // Per device limit on accepting (valid) initiation requests - per peer
 #define MAX_INITIATIONS_PER_SECOND	(2)

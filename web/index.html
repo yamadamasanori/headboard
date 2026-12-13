@@ -161,7 +161,7 @@
           <div><label for="ts_hostname">tailnet 上のホスト名</label><input id="ts_hostname" type="text" maxlength="63" pattern="[a-z0-9][a-z0-9\-]*"></div>
           <div><label><input id="tailnet_only" type="checkbox"> 本体の設定ページと更新を Tailscale からだけ受け付ける（LAN からは開けなくなる）</label></div>
         </div>
-        <p class="note">認証キーは Tailscale 管理画面の Settings → Keys で作成します。MQTT ブローカーのホスト名に tailnet の名前（例: homeassistant）か tailnet のアドレス（100.64〜100.127）を入れると、Tailscale 経由で接続します。IP アドレス以外のホスト名は、LAN の名前でも Tailscale の接続を待ってから繋ぎます。</p>
+        <p class="note">認証キーは Tailscale 管理画面の Settings → Keys で作成します。MQTT ブローカーのホスト名に tailnet の端末名・Tailscale Services のサービス名（例: homeassistant）か tailnet のアドレス（100.64〜100.127）を入れると、Tailscale 経由で接続します。IP アドレス以外のホスト名は、LAN の名前でも Tailscale の接続を待ってから繋ぎます。</p>
       </fieldset>
       <fieldset>
         <legend>デバイス</legend>

@@ -124,6 +124,10 @@ err_t wireguardif_remove_peer(struct netif *netif, u8_t peer_index);
 // the peer has no free slot (WIREGUARD_MAX_SRC_IPS).
 err_t wireguardif_add_allowed_ip(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, const ip_addr_t *mask);
 
+// Remove an allowed IP added with wireguardif_add_allowed_ip. No-op if it is
+// not there.
+err_t wireguardif_remove_allowed_ip(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, const ip_addr_t *mask);
+
 // Update the "connect" IP of the given peer
 err_t wireguardif_update_endpoint(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, u16_t port);
 

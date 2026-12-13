@@ -1129,31 +1129,65 @@ static int strncasecmp_local(const char *a, const char *b, size_t len) {
     return 0;
 }
 
+/* "npc1" or "npc1.tail12345.ts.net" (case-insensitive, a trailing dot on
+ * the query ignored) against the FQDN name: exact match, or the query is the
+ * name up to its first '.'. */
+static bool name_matches(const char *name, const char *query, size_t query_len) {
+    size_t name_len = strlen(name);
+    if (query_len == name_len && strncasecmp_local(name, query, name_len) == 0) return true;
+    const char *dot = strchr(name, '.');
+    return dot && query_len == (size_t)(dot - name) &&
+           strncasecmp_local(name, query, query_len) == 0;
+}
+
+/* Tailscale Services names: written by the coord task, read by any task */
+static portMUX_TYPE s_svc_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void ml_svc_records_set(microlink_t *ml, const char names[][64], const uint32_t *ips, int n) {
+    if (!ml) return;
+    if (n > ML_MAX_SVC_RECORDS) n = ML_MAX_SVC_RECORDS;
+    bool changed = false;
+    taskENTER_CRITICAL(&s_svc_mux);
+    if (n != ml->svc_record_count) changed = true;
+    for (int i = 0; i < n; i++) {
+        if (!changed && (ml->svc_records[i].ip != ips[i] || strcmp(ml->svc_records[i].name, names[i]) != 0)) {
+            changed = true;
+        }
+        memcpy(ml->svc_records[i].name, names[i], sizeof(ml->svc_records[i].name));
+        ml->svc_records[i].name[sizeof(ml->svc_records[i].name) - 1] = '\0';
+        ml->svc_records[i].ip = ips[i];
+    }
+    ml->svc_record_count = n;
+    taskEXIT_CRITICAL(&s_svc_mux);
+    if (!changed) return;
+    ESP_LOGI(TAG, "Tailscale Services names: %d", n);
+    for (int i = 0; i < n; i++) {
+        char ip_str[16];
+        microlink_ip_to_str(ips[i], ip_str);
+        ESP_LOGI(TAG, "  %s -> %s", names[i], ip_str);
+    }
+}
+
 uint32_t microlink_resolve(const microlink_t *ml, const char *hostname) {
     if (!ml || !hostname || hostname[0] == '\0') return 0;
 
     size_t query_len = strlen(hostname);
+    if (hostname[query_len - 1] == '.') query_len--;
+    if (query_len == 0) return 0;
 
+    /* Devices first (exact, then short name), then Tailscale Services names,
+     * so a name that is both keeps resolving to the device as before. */
     for (int i = 0; i < ml->peer_count; i++) {
         const ml_peer_t *p = &ml->peers[i];
         if (!p->active || p->hostname[0] == '\0') continue;
-
-        /* 1. Exact match (case-insensitive) */
-        if (strncasecmp_local(p->hostname, hostname, sizeof(p->hostname)) == 0) {
-            return p->vpn_ip;
-        }
-
-        /* 2. Prefix match: query "npc1" matches peer "npc1.tail12345.ts.net"
-         * The query must match up to the first '.' in the peer hostname. */
-        const char *dot = strchr(p->hostname, '.');
-        if (dot) {
-            size_t short_len = (size_t)(dot - p->hostname);
-            if (query_len == short_len &&
-                strncasecmp_local(p->hostname, hostname, short_len) == 0) {
-                return p->vpn_ip;
-            }
-        }
+        if (name_matches(p->hostname, hostname, query_len)) return p->vpn_ip;
     }
 
-    return 0;  /* Not found */
+    uint32_t ip = 0;
+    taskENTER_CRITICAL(&s_svc_mux);
+    for (int i = 0; i < ml->svc_record_count && !ip; i++) {
+        if (name_matches(ml->svc_records[i].name, hostname, query_len)) ip = ml->svc_records[i].ip;
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    return ip;  /* 0 = not found */
 }

@@ -11,10 +11,21 @@ headboard-led local patches:
   region/last_used_ms/retry_after_ms; the TLS helpers take the connection (ml_derp_conn_t *)
   instead of microlink_t, and ml_derp_connect() is derp_conn_open() on the home connection
 - microlink.c: initialise the extra connections' sockets to -1, and unblock them on stop
-- ml_coord.c (temporary, headboard issue #2 step 0): log_services_probe() logs, under the tag
-  ml_svc at INFO, DNSConfig.ExtraRecords and each peer's AllowedIPs beyond its Addresses
-  (with PrimaryRoutes and CapMap keys), to see how Tailscale Services VIPs and names arrive.
-  Logging only; remove when Services support replaces it
+- Tailscale Services (headboard issue #2). The control plane hands each service VIP out as an
+  extra AllowedIPs /32 (also in PrimaryRoutes) of the node hosting it, and the service names as
+  DNSConfig.ExtraRecords ("svc.tailnet.ts.net." -> VIP, one IPv4 and one IPv6 record), in both
+  the first netmap and the stream:
+  - ml_coord.c: parse_peer_vips() takes AllowedIPs /32s inside 100.64.0.0/10 other than the
+    node's own address (never subnet routes) into ml_peer_update_t.vips (full records only);
+    parse_svc_records() replaces the name table (IPv4 records, ML_MAX_SVC_RECORDS=8) whenever a
+    DNSConfig arrives
+  - ml_wg_mgr.c: wg_peer_sync_vips() adds/removes them as allowed IPs of the peer's WireGuard
+    peer (ml_peer_t.vips / vips_installed), on add, refresh and node key rotation
+  - microlink.c: microlink_resolve() falls back to the service names after the peers (exact or
+    short name, trailing dot ignored); ml_svc_records_set() under a spinlock
+  - wireguard_lwip: wireguardif_remove_allowed_ip(); WIREGUARD_MAX_SRC_IPS = 2 +
+    CONFIG_ML_MAX_PEER_VIPS (new Kconfig, default 4)
+  IPv6 VIPs are not added
 Upstream PRs: none applied. Everything applied before (#21, #28, #29, #30, #31, #32; #37 was
 superseded by #22) is merged upstream as of this commit. Open PRs reviewed as of 2026-12-13
 (#49, #50, #53, #54, #55, #56, #57 open and not applied: none touches Services; the DERP/coord fixes

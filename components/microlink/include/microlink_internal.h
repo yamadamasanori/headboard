@@ -108,6 +108,8 @@ extern "C" {
 /* Protocol limits */
 #define ML_MAX_PEERS            CONFIG_ML_MAX_PEERS
 #define ML_MAX_ENDPOINTS        8
+#define ML_MAX_PEER_VIPS        CONFIG_ML_MAX_PEER_VIPS
+#define ML_MAX_SVC_RECORDS      8   /* Tailscale Services names (DNSConfig.ExtraRecords, IPv4) */
 #define ML_MAX_PACKET_SIZE      1500
 #define ML_DERP_MAX_FRAME       (ML_MAX_PACKET_SIZE + 64)
 
@@ -322,6 +324,12 @@ typedef struct {
     int endpoint_count;
     bool online;                /* Node.Online from MapResponse */
     bool online_valid;          /* false when a patch omitted Online */
+    /* Tailscale Services VIPs: AllowedIPs /32s inside 100.64.0.0/10 that are
+     * not the node's own address. vips_valid: a full node record (patches
+     * leave the set alone). */
+    uint32_t vips[ML_MAX_PEER_VIPS > 0 ? ML_MAX_PEER_VIPS : 1];
+    uint8_t vip_count;
+    bool vips_valid;
 } ml_peer_update_t;
 
 /* ============================================================================
@@ -336,6 +344,12 @@ typedef struct {
     uint8_t vpn_ip6[16];        /* tailnet IPv6 address, if has_ip6 */
     bool has_ip6;
     bool ip6_installed;         /* its /128 is an allowed IP of the WG peer */
+    /* Tailscale Services VIPs from the netmap, and those installed as allowed
+     * IPs of its WireGuard peer (ml_wg_mgr.c wg_peer_sync_vips) */
+    uint32_t vips[ML_MAX_PEER_VIPS > 0 ? ML_MAX_PEER_VIPS : 1];
+    uint8_t vip_count;
+    uint32_t vips_installed[ML_MAX_PEER_VIPS > 0 ? ML_MAX_PEER_VIPS : 1];
+    uint8_t vips_installed_count;
     uint8_t public_key[32];
     uint8_t disco_key[32];
     char hostname[64];
@@ -578,6 +592,15 @@ struct microlink_s {
     ml_peer_t peers[ML_MAX_PEERS];
     int peer_count;
 
+    /* Tailscale Services names (DNSConfig.ExtraRecords, IPv4 only), for
+     * microlink_resolve(). Written by the coord task and read by any task,
+     * both under svc_lock (microlink.c ml_svc_records_set/_lookup). */
+    struct {
+        char name[64];          /* FQDN without the trailing dot */
+        uint32_t ip;
+    } svc_records[ML_MAX_SVC_RECORDS];
+    int svc_record_count;
+
     /* VPN IPs of peers with a usable WireGuard session (0 = none), written
      * only by wg_mgr with atomic stores and read by ml_wg_mgr_peer_is_up()
      * from any task. Slot i mirrors peers[i]. */
@@ -697,6 +720,9 @@ uint32_t ml_tasks_alive(const microlink_t *ml);
  *  retry/backoff paths check this so stop does not have to wait out a full
  *  network timeout. */
 bool ml_shutdown_requested(const microlink_t *ml);
+
+/* Tailscale Services names (microlink.c): replace the table (coord task) */
+void ml_svc_records_set(microlink_t *ml, const char names[][64], const uint32_t *ips, int n);
 
 /** Terminate the calling worker task: clears its task handle and liveness bit,
  *  then deletes the task. Never returns. The context must not be touched after
