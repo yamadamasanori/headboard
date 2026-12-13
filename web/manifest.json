@@ -1,7 +1,7 @@
 {
   "name": "ヘッドボードLED（ESP32-S3 N16R8）",
-  "version": "2.10.0",
-  "release_summary": "- Home Assistant の更新の画面に、新しい版の変更の要約を表示するようにしました",
+  "version": "2.10.1",
+  "release_summary": "- Tailscale Services（サービス名でのブローカー指定）に対応するための調査用に、制御サーバーから届く情報をログ（`ml_svc`）に出すようにしました。動作は変わりません",
   "new_install_prompt_erase": true,
   "builds": [
     {

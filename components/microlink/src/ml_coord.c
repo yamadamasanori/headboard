@@ -2482,7 +2482,115 @@ static bool lp_reserve(uint8_t **buf, size_t *cap, size_t need, size_t limit) {
     return true;
 }
 
+/* headboard issue #2, step 0 (temporary): log what the control plane sends
+ * for Tailscale Services, to decide how to route to service VIPs and resolve
+ * service names. Uses its own tag so it shows at the default log level
+ * (headboard keeps ml_coord at WARN). Remove once Services are supported. */
+#define SVC_TAG "ml_svc"
+
+static void svc_log_json(const char *what, const char *name, const cJSON *item) {
+    if (!item) return;
+    char *s = cJSON_PrintUnformatted(item);
+    if (!s) return;
+    ESP_LOGI(SVC_TAG, "  %s %s: %.300s%s", name, what, s, strlen(s) > 300 ? " ..." : "");
+    cJSON_free(s);
+}
+
+/* true if the string entry e of AllowedIPs is one of the node's Addresses */
+static bool svc_in_addresses(const cJSON *addresses, const char *e) {
+    const cJSON *a;
+    cJSON_ArrayForEach(a, addresses) {
+        if (cJSON_IsString(a) && strcmp(a->valuestring, e) == 0) return true;
+    }
+    return false;
+}
+
+static void log_services_probe(cJSON *root) {
+    const char *kind = cJSON_GetObjectItem(root, "Peers") ? "Peers (full)"
+                     : cJSON_GetObjectItem(root, "PeersChanged") ? "PeersChanged" : NULL;
+
+    /* Top-level fields of a full netmap, to spot anything service related */
+    if (cJSON_GetObjectItem(root, "Peers")) {
+        char keys[320];
+        size_t n = 0;
+        keys[0] = '\0';
+        const cJSON *f;
+        cJSON_ArrayForEach(f, root) {
+            if (!f->string) continue;
+            int w = snprintf(keys + n, sizeof(keys) - n, "%s%s", n ? "," : "", f->string);
+            if (w < 0 || (size_t)w >= sizeof(keys) - n) break;
+            n += (size_t)w;
+        }
+        ESP_LOGI(SVC_TAG, "Full netmap fields: %s", keys);
+    }
+
+    /* DNSConfig: which message carries it, and its ExtraRecords */
+    cJSON *dns = cJSON_GetObjectItem(root, "DNSConfig");
+    if (dns) {
+        cJSON *extra = cJSON_GetObjectItem(dns, "ExtraRecords");
+        int count = cJSON_IsArray(extra) ? cJSON_GetArraySize(extra) : -1;
+        ESP_LOGI(SVC_TAG, "DNSConfig in %s message: %d ExtraRecords",
+                 kind ? kind : "a no-peer", count);
+        int i = 0;
+        const cJSON *r;
+        if (cJSON_IsArray(extra)) cJSON_ArrayForEach(r, extra) {
+            if (i++ >= 16) { ESP_LOGI(SVC_TAG, "  ... (%d more)", count - 16); break; }
+            const cJSON *nm = cJSON_GetObjectItem(r, "Name");
+            const cJSON *ty = cJSON_GetObjectItem(r, "Type");
+            const cJSON *va = cJSON_GetObjectItem(r, "Value");
+            ESP_LOGI(SVC_TAG, "  ExtraRecord %s %s %s",
+                     cJSON_IsString(nm) ? nm->valuestring : "?",
+                     cJSON_IsString(ty) ? ty->valuestring : "-",
+                     cJSON_IsString(va) ? va->valuestring : "?");
+        }
+    }
+
+    /* Peers: AllowedIPs beyond Addresses (VIPs, subnet routes), with
+     * PrimaryRoutes and CapMap for the peers that have them */
+    cJSON *peers = cJSON_GetObjectItem(root, "Peers");
+    if (!peers) peers = cJSON_GetObjectItem(root, "PeersChanged");
+    if (!cJSON_IsArray(peers)) return;
+    int plain = 0, no_field = 0;
+    const cJSON *p;
+    cJSON_ArrayForEach(p, peers) {
+        const cJSON *nm = cJSON_GetObjectItem(p, "Name");
+        const char *name = cJSON_IsString(nm) ? nm->valuestring : "?";
+        const cJSON *addrs = cJSON_GetObjectItem(p, "Addresses");
+        const cJSON *allowed = cJSON_GetObjectItem(p, "AllowedIPs");
+        bool extra = false;
+        const cJSON *e;
+        cJSON_ArrayForEach(e, allowed) {
+            if (cJSON_IsString(e) && !svc_in_addresses(addrs, e->valuestring)) { extra = true; break; }
+        }
+        if (!extra) {
+            /* VIPs may come some other way: show service-related capabilities */
+            const cJSON *c;
+            cJSON_ArrayForEach(c, cJSON_GetObjectItem(p, "CapMap")) {
+                if (c->string && strstr(c->string, "service")) {
+                    ESP_LOGI(SVC_TAG, "Peer %s: CapMap %s (no extra AllowedIPs)", name, c->string);
+                    svc_log_json(c->string, name, c);
+                }
+            }
+            if (cJSON_IsArray(allowed)) plain++; else no_field++;
+            continue;
+        }
+        ESP_LOGI(SVC_TAG, "Peer %s has AllowedIPs beyond its Addresses (%s)", name, kind);
+        svc_log_json("Addresses", name, addrs);
+        svc_log_json("AllowedIPs", name, allowed);
+        svc_log_json("PrimaryRoutes", name, cJSON_GetObjectItem(p, "PrimaryRoutes"));
+        const cJSON *cap = cJSON_GetObjectItem(p, "CapMap");
+        if (cap) {
+            /* keys only: values can be large */
+            const cJSON *c;
+            cJSON_ArrayForEach(c, cap) ESP_LOGI(SVC_TAG, "  %s CapMap key: %s", name, c->string ? c->string : "?");
+        }
+    }
+    ESP_LOGI(SVC_TAG, "%s: %d peers with AllowedIPs == Addresses, %d without AllowedIPs",
+             kind, plain, no_field);
+}
+
 static void log_map_health(cJSON *root) {
+    log_services_probe(root);
     cJSON *health = cJSON_GetObjectItem(root, "Health");
     if (health && cJSON_IsArray(health)) {
         cJSON *h;
