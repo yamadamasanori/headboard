@@ -19,13 +19,13 @@ jobs:
     runs-on: ubuntu-latest
     container: espressif/idf:v5.3.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify firmware signature
         shell: bash
         run: |
           . "$IDF_PATH/export.sh" >/dev/null
           espsecure.py verify_signature --version 2 --keyfile keys/headboard-signing-pubkey.pem web/firmware/headboard-led-ota.bin
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: web
 
@@ -37,7 +37,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   # web/manifest.json の版にタグが無ければ、タグ v<版> とリリースを作る（tools/release.sh）
   release:
@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Create release
